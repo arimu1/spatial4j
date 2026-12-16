@@ -25,7 +25,9 @@ import java.io.Reader;
 import java.io.StringReader;
 import java.text.ParseException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class GeoJSONReader implements ShapeReader {
 
@@ -225,7 +227,7 @@ public class GeoJSONReader implements ShapeReader {
 
   protected Shape readShape(JSONParser parser) throws IOException, ParseException {
     String type = null;
-    Object pendingCoordinates = null;
+    Map<String, Object> distanceFields = null;
 
     String key = null;
     int evt = parser.nextEvent();
@@ -234,14 +236,16 @@ public class GeoJSONReader implements ShapeReader {
         case JSONParser.STRING:
           if (parser.wasKey()) {
             key = parser.getString();
+            if (isDistanceField(key)) {
+              if (distanceFields == null) {
+                distanceFields = new LinkedHashMap<>();
+              }
+              parser.nextEvent();
+              distanceFields.put(key, ObjectBuilder.getVal(parser));
+            }
           } else {
             if ("type".equals(key)) {
               type = parser.getString();
-              if (pendingCoordinates != null) {
-                Shape shape = readShapeFromCoordinateValue(type, pendingCoordinates);
-                readUntilEvent(parser, JSONParser.OBJECT_END);
-                return shape;
-              }
             } else {
               throw new ParseException("Unexpected String Value for key: " + key,
                       (int) parser.getPosition());
@@ -251,11 +255,8 @@ public class GeoJSONReader implements ShapeReader {
 
         case JSONParser.ARRAY_START:
           if ("coordinates".equals(key)) {
-            if (type == null) {
-              // RFC 7946: object member order is irrelevant, so "coordinates"
-              // may appear before "type". Buffer the array until type is known.
-              pendingCoordinates = ObjectBuilder.getVal(parser);
-              break;
+            if (type == null || distanceFields != null) {
+              return readUnorderedCoordinates(parser, type, distanceFields);
             }
             Shape shape = readShapeFromCoordinates(type, parser);
             readUntilEvent(parser, JSONParser.OBJECT_END);
@@ -305,21 +306,60 @@ public class GeoJSONReader implements ShapeReader {
       }
       evt = parser.nextEvent();
     }
-    if (type != null && pendingCoordinates != null) {
-      return readShapeFromCoordinateValue(type, pendingCoordinates);
-    }
     throw new RuntimeException("unable to parse shape");
   }
 
-  protected Shape readShapeFromCoordinateValue(String type, Object coordinates)
+  private static boolean isDistanceField(String key) {
+    return "radius".equals(key) || BUFFER.equals(key) || "radius_units".equals(key)
+        || BUFFER_UNITS.equals(key) || "properties".equals(key);
+  }
+
+  private Shape readUnorderedCoordinates(JSONParser parser, String type, Map<String, Object> fields)
       throws IOException, ParseException {
-    JSONParser coordParser = new JSONParser(JSONUtil.toJSON(coordinates));
-    int evt = coordParser.nextEvent();
-    if (evt != JSONParser.ARRAY_START) {
-      throw new ParseException("Unexpected " + JSONParser.getEventString(evt),
-          (int) coordParser.getPosition());
+    // Finish this geometry on the original parser so a collection can read its next child.
+    Object coordinates = ObjectBuilder.getVal(parser);
+    if (fields == null) {
+      fields = new LinkedHashMap<>();
     }
-    return readShapeFromCoordinates(type, coordParser);
+    int event;
+    while ((event = parser.nextEvent()) != JSONParser.OBJECT_END) {
+      if (event != JSONParser.STRING || !parser.wasKey()) {
+        throw new ParseException("Expected a geometry member", (int) parser.getPosition());
+      }
+      String key = parser.getString();
+      parser.nextEvent();
+      Object value = ObjectBuilder.getVal(parser);
+      if ("type".equals(key) && value instanceof String) {
+        type = (String) value;
+      } else if (isDistanceField(key)) {
+        fields.put(key, value);
+      }
+    }
+    if (type == null) {
+      throw new ParseException("Missing geometry type", (int) parser.getPosition());
+    }
+
+    // The streaming readers expect coordinates, then the distance followed by its units.
+    Map<String, Object> replay = new LinkedHashMap<>();
+    replay.put("coordinates", coordinates);
+    if ("Circle".equals(type) || "LineString".equals(type)) {
+      String distance = "Circle".equals(type) ? "radius" : BUFFER;
+      String units = "Circle".equals(type) ? "radius_units" : BUFFER_UNITS;
+      if (fields.get(distance) instanceof Number) {
+        replay.put(distance, fields.get(distance));
+      }
+      Object unit = fields.get(units);
+      Object properties = fields.get("properties");
+      if (unit == null && properties instanceof Map) {
+        unit = ((Map<?, ?>) properties).get(units);
+      }
+      if (unit instanceof String) {
+        replay.put(units, unit);
+      }
+    }
+    JSONParser ordered = new JSONParser(JSONUtil.toJSON(replay));
+    readUntilEvent(ordered, JSONParser.ARRAY_START);
+    return readShapeFromCoordinates(type, ordered);
   }
 
   protected Shape readShapeFromCoordinates(String type, JSONParser parser) throws IOException, ParseException {

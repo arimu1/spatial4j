@@ -117,6 +117,51 @@ public class GeneralGeoJSONTest extends GeneralReadWriteShapeTest {
   }
 
   @Test
+  public void testCircleDistanceWithCoordinatesFirst() throws Exception {
+    ShapeReader geoJSON = new GeoJSONReader(ctx, null);
+    assertEquals(geoJSON.read(strip("{'type':'Circle','coordinates':[1,2],'radius':10}")),
+        geoJSON.read(strip("{'coordinates':[1,2],'type':'Circle','radius':10}")));
+    assertEquals(geoJSON.read(strip("{'type':'Circle','coordinates':[1,2],'radius':10,"
+            + "'properties':{'radius_units':'km'}}")),
+        geoJSON.read(strip("{'coordinates':[1,2],'radius':10,'type':'Circle',"
+            + "'properties':{'radius_units':'km'}}")));
+  }
+
+  @Test
+  public void testLineBufferWithCoordinatesFirst() throws Exception {
+    ShapeReader geoJSON = new GeoJSONReader(ctx, null);
+    String coords = "[[1,2],[3,4]]";
+    assertEquals(geoJSON.read(strip("{'type':'LineString','coordinates':" + coords
+            + ",'buffer':5,'properties':{'buffer_units':'km'}}")),
+        geoJSON.read(strip("{'coordinates':" + coords
+            + ",'type':'LineString','buffer':5,'properties':{'buffer_units':'km'}}")));
+  }
+
+  @Test
+  public void testDistancesBeforeCoordinatesAndNestedMetadata() throws Exception {
+    ShapeReader geoJSON = new GeoJSONReader(ctx, null);
+    Shape circle = geoJSON.read(strip("{'type':'Circle','coordinates':[1,2],'radius':10,"
+        + "'properties':{'radius_units':'km'}}"));
+    assertEquals(circle, geoJSON.read(strip("{'radius':10,'coordinates':[1,2],'type':'Circle',"
+        + "'properties':{'meta':{},'radius_units':'km'}}")));
+    assertEquals(circle, geoJSON.read(strip("{'coordinates':[1,2],'type':'Circle','radius':10,"
+        + "'properties':{'meta':{},'radius_units':'km'}}")));
+    assertEquals(geoJSON.read(strip("{'type':'LineString','coordinates':[[1,2],[3,4]],"
+            + "'buffer':5,'buffer_units':'km'}")),
+        geoJSON.read(strip("{'properties':{'meta':{},'buffer_units':'km'},'buffer':5,"
+            + "'coordinates':[[1,2],[3,4]],'type':'LineString'}")));
+  }
+
+  @Test
+  public void testCoordinatesFirstInCollectionPreservesSibling() throws Exception {
+    ShapeReader geoJSON = new GeoJSONReader(ctx, null);
+    String prefix = "{'type':'GeometryCollection','geometries':[";
+    String suffix = ",{'type':'Point','coordinates':[3,4]}]}";
+    assertEquals(geoJSON.read(strip(prefix + "{'type':'Circle','coordinates':[1,2],'radius':10}" + suffix)),
+        geoJSON.read(strip(prefix + "{'coordinates':[1,2],'type':'Circle','radius':10}" + suffix)));
+  }
+
+  @Test
   public void testEncodePolygon() throws Exception {
     assertEquals(polygonText1(), writer.toString(polygon1()));
     assertEquals(polygonText2(), writer.toString(polygon2()));
